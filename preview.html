@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Digital Human - Pro Console</title>
+    <!-- Load LiveKit SDK for WebRTC -->
+    <script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+    <style>
+        :root {
+            --bg: #0f172a;
+            --accent: #3b82f6;
+            --error: #ef4444;
+            --card: #1e293b;
+        }
+
+        body { 
+            background: var(--bg); 
+            color: white; 
+            font-family: 'Inter', system-ui, sans-serif; 
+            display: flex; 
+            flex-direction: column; 
+            align-items: center; 
+            justify-content: center; 
+            min-height: 100vh; 
+            margin: 0; 
+        }
+
+        .container {
+            width: 90%;
+            max-width: 900px;
+            text-align: center;
+        }
+
+        #video-viewport {
+            width: 100%;
+            aspect-ratio: 16 / 9;
+            background: #000;
+            border-radius: 24px;
+            border: 2px solid #334155;
+            overflow: hidden;
+            position: relative;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        video { width: 100%; height: 100%; object-fit: cover; }
+
+        .ai-response {
+            margin: 20px auto;
+            padding: 15px;
+            background: var(--card);
+            border-radius: 12px;
+            border-right: 4px solid var(--accent);
+            max-width: 700px;
+            text-align: right;
+            direction: rtl;
+            font-size: 1.1rem;
+            display: none;
+            line-height: 1.6;
+        }
+
+        .status-msg {
+            margin-top: 15px;
+            font-family: monospace;
+            font-size: 14px;
+            color: #94a3b8;
+            height: 20px;
+        }
+
+        .controls {
+            margin-top: 30px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+        }
+
+        #mic-btn {
+            width: 80px;
+            height: 80px;
+            border-radius: 50%;
+            border: none;
+            background: var(--accent);
+            color: white;
+            font-size: 30px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #mic-btn.recording {
+            background: var(--error);
+            transform: scale(1.1);
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+            70% { box-shadow: 0 0 0 15px rgba(239, 68, 68, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+        }
+
+        .loader {
+            border: 4px solid rgba(255, 255, 255, 0.1);
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            border-left-color: var(--accent);
+            animation: spin 1s linear infinite;
+            display: none;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>Digital Human Interface</h1>
+
+        <div id="video-viewport">
+            <div class="loader" id="spinner"></div>
+            <!-- LiveKit Track elements will be injected here -->
+        </div>
+
+        <div class="ai-response" id="answer-box"></div>
+
+        <div class="status-msg" id="status-text">Ready to start session...</div>
+
+        <div class="controls">
+            <button id="mic-btn">🎤</button>
+            <p id="instruction">Click mic to speak</p>
+        </div>
+    </div>
+
+    <script>
+        let mediaRecorder;
+        let audioChunks = [];
+        const btn = document.getElementById('mic-btn');
+        const status = document.getElementById('status-text');
+        const spinner = document.getElementById('spinner');
+        const viewport = document.getElementById('video-viewport');
+        const answerBox = document.getElementById('answer-box');
+
+        btn.addEventListener('click', async () => {
+            if (mediaRecorder && mediaRecorder.state === "recording") {
+                mediaRecorder.stop();
+                btn.classList.remove('recording');
+                btn.innerText = "⌛";
+            } else {
+                startRecording();
+            }
+        });
+
+        async function startRecording() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                mediaRecorder = new MediaRecorder(stream);
+                audioChunks = [];
+                mediaRecorder.ondataavailable = (e) => audioChunks.push(e.data);
+                mediaRecorder.onstop = processRequest;
+
+                mediaRecorder.start();
+                btn.classList.add('recording');
+                btn.innerText = "⏹️";
+                status.innerText = "Listening to you...";
+            } catch (err) {
+                alert("Microphone access denied!");
+            }
+        }
+
+        async function processRequest() {
+            status.innerText = "Thinking...";
+            spinner.style.display = "block";
+
+            const audioBlob = new Blob(audioChunks, { type: 'audio/wav' });
+            const formData = new FormData();
+            formData.append('file', audioBlob);
+            formData.append('business_id', '26');
+
+            try {
+                const response = await fetch('/avatar/voice-chat', { method: 'POST', body: formData });
+                const data = await response.json();
+
+                if (data.error) throw new Error(data.error);
+
+                answerBox.innerText = data.answer;
+                answerBox.style.display = 'block';
+
+                // Map potential keys (HeyGen Pro uses different keys based on environment)
+                const streamUrl = data.livekit_url || data.url;
+                const streamToken = data.session_token || data.access_token;
+
+                if (streamUrl && streamToken) {
+                    status.innerText = "Igniting Stream...";
+                    connectToLiveKit(streamUrl, streamToken);
+                } else {
+                    status.innerText = "Error: Stream data missing.";
+                    spinner.style.display = "none";
+                }
+
+            } catch (err) {
+                status.innerText = "Pipeline Error: " + err.message;
+                spinner.style.display = "none";
+                btn.innerText = "🎤";
+            }
+        }
+
+        async function connectToLiveKit(url, token) {
+            try {
+                console.log("Connecting to LiveKit:", url);
+                const room = new LivekitClient.Room();
+
+                room.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
+                    console.log("New Track:", track.kind);
+                    if (track.kind === 'video' || track.kind === 'audio') {
+                        const el = track.attach();
+                        viewport.appendChild(el);
+                        spinner.style.display = "none";
+                        status.innerText = "Avatar Online.";
+                        btn.innerText = "🎤";
+                    }
+                });
+
+                await room.connect(url, token);
+                console.log("Room Joined successfully.");
+
+            } catch (error) {
+                console.error("Connection failed:", error);
+                status.innerText = "Streaming Connection Failed.";
+                spinner.style.display = "none";
+            }
+        }
+    </script>
+</body>
+</html>
