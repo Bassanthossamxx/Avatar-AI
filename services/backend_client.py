@@ -79,37 +79,91 @@ class BackendClient:
         response = self._request_with_refresh("get", url)
         return response.json()
 
-    # --- NEW METHOD MATCHING PDF DOCUMENTATION ---
+    # --- 1. CONTEXT MANAGEMENT (PDF 3 Page 1 & 2) ---
+
+    def register_context_to_backend(self, business_id: int, uuid_heygen: str, title: str):
+        """
+        POST /ai/contexts/
+        Registers a new HeyGen Context for a business.
+        Note: Rules state 'Every business must have at most one context'.
+        """
+        print(f"[BACKEND] Registering new context for business {business_id}...")
+        url = f"{self.base_url}/ai/contexts/"
+        payload = {
+            "business_id": business_id,
+            "uuid_heygen": uuid_heygen,
+            "title": title
+        }
+        
+        try:
+            response = self._request_with_refresh("post", url, json=payload)
+            return response.json()
+        except requests.HTTPError as e:
+            if e.response.status_code == 409:
+                print(f"[BACKEND] Context already exists for business {business_id}. Use update instead.")
+                return e.response.json()
+            raise e
+
+    def update_context_in_backend(self, context_db_id: int, uuid_heygen: str, title: str):
+        """
+        PATCH /ai/contexts/{id}/
+        Updates an existing context with a new HeyGen UUID (e.g., if KB changed).
+        PDF Rule: DO NOT send business_id in update body.
+        """
+        print(f"[BACKEND] Updating context {context_db_id} in database...")
+        url = f"{self.base_url}/ai/contexts/{context_db_id}/"
+        payload = {
+            "uuid_heygen": uuid_heygen,
+            "title": title
+        }
+        response = self._request_with_refresh("patch", url, json=payload)
+        return response.json()
+
+    # --- 2. AVATAR MANAGEMENT (PDF 3 Page 3) ---
+
+    def create_avatar_in_backend(self, uuid_heygen: str, name: str, preview_url: str):
+        """
+        POST /ai/avatars/
+        Adds a new Avatar to the global catalog.
+        """
+        print(f"[BACKEND] Adding new global avatar: {name}...")
+        url = f"{self.base_url}/ai/avatars/"
+        payload = {
+            "uuid_heygen": uuid_heygen,
+            "name": name,
+            "preview_url": preview_url
+        }
+        response = self._request_with_refresh("post", url, json=payload)
+        return response.json()
+
+    # --- 3. BUSINESS CONFIGURATION & KNOWLEDGE ---
+
     def get_business_config(self, business_id: str) -> dict:
         """
-        Fetches business-specific avatar settings from DRF.
-        Matches URL: /api/dashboard/business/{{business_id}}/
-        Reference: PDF 1 Page 1 'Get Business Details'
+        GET /api/dashboard/business/{id}/
+        Retrieves the avatarconfig (avatar_id, context_id, voice_id) for Flutter login.
         """
-        print(f"[BACKEND_CLIENT] Fetching business config for business_id: {business_id}")
-        # The PDF explicitly states the config is returned on the business detail endpoint
         data = self._get(f"api/dashboard/business/{business_id}/")
-        
-        # Based on PDF 2 Page 2, the avatar data is usually nested in 'avatarconfig'
         return data.get("avatarconfig", data)
 
-    def get_business_answers(self, business_id: str) -> dict:
-        return self._get(f"api/dashboard/knowledge/answers/?business={business_id}")
-
     def get_business_documents(self, business_id: str) -> dict:
+        """Fetch all KB documents that are 'ready' to be read by LLM."""
         return self._get(f"api/dashboard/knowledge/documents/?business={business_id}&status=ready")
 
     def download_and_read_file(self, file_url: str, file_type: str) -> str:
-        # (Keep existing implementation for file processing...)
+        """Downloads PDF/Txt/Docx and extracts text using LangChain loaders."""
         if file_url.startswith("http://") or file_url.startswith("https://"):
             full_url = file_url
         else:
             full_url = requests.compat.urljoin(self.base_url, file_url)
+            
         response = self._request_with_refresh("get", full_url)
         file_suffix = f".{file_type.lower()}"
+
         with tempfile.NamedTemporaryFile(delete=False, suffix=file_suffix) as tmp_file:
             tmp_file.write(response.content)
             tmp_file_path = tmp_file.name
+
         content = ""
         try:
             from langchain_community.document_loaders import PyPDFLoader, TextLoader, Docx2txtLoader
@@ -125,20 +179,5 @@ class BackendClient:
         finally:
             try: os.unlink(tmp_file_path)
             except: pass
-        return content
 
-if __name__ == "__main__":
-    # Test Block
-    from dotenv import load_dotenv
-    load_dotenv()
-    
-    client = BackendClient(
-        base_url=os.getenv("BACKEND_API_URL"),
-        username=os.getenv("BACKEND_SUPERUSER_USERNAME"),
-        password=os.getenv("BACKEND_SUPERUSER_PASSWORD")
-    )
-    
-    biz_id = os.getenv("TEST_BUSINESS_ID", "26")
-    print(f"--- Testing Config Fetch for Business {biz_id} ---")
-    config = client.get_business_config(biz_id)
-    print(json.dumps(config, indent=2))
+        return content
