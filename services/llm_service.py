@@ -1,110 +1,91 @@
-from openai import OpenAI
-import os
-import logging
-from services.avatar_service import AvatarService 
+"""LLM service wrapper (OpenAI).
 
-logger = logging.getLogger(__name__)
+Builds a language-aware system prompt and forces the model to answer strictly
+from provided context.
+"""
+
+from openai import OpenAI
+
+
+DEFAULT_MODEL = "gpt-4o"
 
 class LiveLLMService:
     def __init__(self, openai_api_key: str):
+        """
+        Initializes the LIVE LLMService with the provided OpenAI API key.
+        """
         if not openai_api_key:
             raise ValueError("OPENAI_API_KEY is not set or is empty in your .env file.")
         
         print("\n--- INITIALIZED LIVE LLM SERVICE (OpenAI) ---\n")
         self.client = OpenAI(api_key=openai_api_key)
-        self.model = "gpt-4o"
-        
-        # Initialize the Avatar Link for real-time lip-sync
-        self.avatar_service = AvatarService()
+        self.model = DEFAULT_MODEL
 
-    # --- NEW TASK: CONTEXT PERSONA GENERATION ---
-    def generate_context_persona(self, business_name: str, kb_content: str) -> str:
-        """
-        Takes the raw Business Knowledge Base (PDF text) and transforms it into 
-         a professional persona prompt for the LiveAvatar 'Context' API.
-        """
-        print(f"[LLM] ACTION: Generating Master Context for business: {business_name}")
-        
-        system_instructions = (
-            "You are a professional AI Persona Architect. Your goal is to write a detailed 'System Prompt' "
-            "for a Digital Human Avatar. \n\n"
-            "The output must be a single, cohesive instruction block that defines: \n"
-            f"1. Identity: You are the virtual assistant for '{business_name}'.\n"
-            "2. Knowledge: A concise summary of the core facts provided in the Knowledge Base below.\n"
-            "3. Behavior: You are polite, professional, and helpful. You speak in a natural, human-like tone.\n"
-            "4. Language: You are fully bilingual in Arabic and English.\n"
-            "5. Rules: You only answer questions based on the provided Knowledge Base. "
-            "If the information is missing, politely say you don't know.\n\n"
-            "Write the prompt so it directly instructs the AI on how to act when a user speaks to it."
-        )
-
-        user_input = f"KNOWLEDGE BASE CONTENT:\n{kb_content}"
-
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {"role": "system", "content": system_instructions},
-                {"role": "user", "content": user_input}
-            ],
-            temperature=0.3, # Low temperature for factual persona creation
-        )
-        
-        persona = response.choices[0].message.content
-        print(f"[LLM] Master Persona Generated (First 100 chars): {persona[:100]}...")
-        return persona
-
-    # --- EXISTING TASK: CHATBOT LOGIC (KEEPING EXACTLY THE SAME) ---
-    def generate_answer(self, question: str, context_chunks: list, language: str = 'en', session_id: str = None) -> dict:
-        """
-        Generates a text answer, and if a session_id is provided, 
-        triggers the professional voice + avatar lip-sync.
-        """
-        print(f"[LLM] ACTION: Generate Answer in '{language}'")
-        
+    @staticmethod
+    def _system_prompt(language: str) -> str:
+        # Language-aware prompt engineering.
         if language == 'ar':
-            system_prompt = (
+            return (
                 "You are a helpful assistant for a business, speaking in Arabic. "
                 "Answer the user's question concisely and politely, based ONLY on the context provided below. "
-                "If the information is not in the context, respond with 'عذراً، ليس لدي معلومات عن هذا الأمر.'"
+                "Use standard Arabic punctuation. If the information is not in the context, "
+                "you MUST respond with 'عذراً، ليس لدي معلومات عن هذا الأمر.' Do not make up answers."
             )
-            gender = "female"
-        else: 
-            system_prompt = (
-                "You are a helpful assistant for a business, speaking in English. "
-                "Answer the user's question concisely and politely, based ONLY on the context provided."
-            )
-            gender = "female"
 
+        return (
+            "You are a helpful assistant for a business, speaking in English. "
+            "Answer the user's question concisely and politely, based ONLY on the context provided. "
+            "If the answer is not in the context, you MUST say 'I'm sorry, I don't have information about that.' "
+            "Do not make up answers."
+        )
+
+    def generate_answer(self, question: str, context_chunks: list[str], language: str = 'en') -> str:
+        """
+        Builds a prompt and generates a clean, human-like answer in the specified language.
+        """
+        import logging
+        logger = logging.getLogger(__name__)
+        
+        logger.info(f"[LLM] ACTION: Generate Answer in '{language}'")
+        logger.debug(f"[LLM] DETAIL: Received question: '{question}'")
+        logger.debug(f"[LLM] DETAIL: Received {len(context_chunks)} context chunks.")
+        
+        if not context_chunks:
+            logger.warning("[LLM] No context chunks provided, returning fallback response")
+            if language == 'ar':
+                return "عذراً، ليس لدي معلومات عن هذا الأمر."
+            return "I'm sorry, I don't have information about that."
+        
+        system_prompt = self._system_prompt(language)
+        
         context_text = "\n---\n".join(context_chunks)
         user_prompt = f"CONTEXT:\n{context_text}\n\nUSER'S QUESTION:\n{question}"
 
-        # 1. GENERATE TEXT RESPONSE
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            temperature=0.2,
-        )
+        logger.debug("[LLM] Sending prompt to OpenAI API...")
         
-        final_answer = response.choices[0].message.content
-        print(f"[LLM] Answer Generated: '{final_answer[:50]}...'")
-
-        # 2. TRIGGER DIGITAL HUMAN PIPELINE
-        # If we have a session_id from the frontend, we make the avatar talk!
-        avatar_status = "Skipped (No Session ID)"
-        if session_id:
-            print(f"[AVATAR] Sending answer to Hugging Face + LiveAvatar...")
-            # Updated to match your current AvatarService method name
-            avatar_res = self.avatar_service.trigger_voice_task(
-                session_id=session_id, 
-                text=final_answer, 
-                gender=gender
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                temperature=0.2, # Lower temperature for more factual answers
+                timeout=60.0,  # Add timeout to prevent hanging
             )
-            avatar_status = "Triggered Successfully" if avatar_res else "Error: Task Injection Failed"
-
-        return {
-            "text": final_answer,
-            "avatar_status": avatar_status
-        }
+            
+            if not response.choices:
+                logger.error("[LLM] OpenAI returned empty choices")
+                raise ValueError("OpenAI returned empty response choices")
+            
+            final_answer = response.choices[0].message.content
+            if not final_answer:
+                logger.error("[LLM] OpenAI returned empty message content")
+                raise ValueError("OpenAI returned empty message content")
+                
+            logger.info(f"[LLM] Successfully generated answer ({len(final_answer)} chars)")
+            return final_answer
+            
+        except Exception as exc:
+            logger.error(f"[LLM] Failed to generate answer: {exc}")
+            raise

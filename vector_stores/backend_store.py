@@ -1,124 +1,192 @@
-import requests
+"""Vector store gateway backed by the remote backend service.
+
+Responsibilities:
+- Authenticate with backend as superuser.
+- Create embeddings using OpenAI.
+- Upsert/query vectors through backend endpoints.
+"""
+
 import threading
-import tempfile
-import os
+from typing import Any
+
+import requests
 from langchain_openai import OpenAIEmbeddings
 
 class VectorStore:
-    def __init__(self, openai_api_key, base_url, username, password):
+    def __init__(self, openai_api_key: str, base_url: str, username: str, password: str):
+        """
+        Initializes the VectorStore, authenticates with the backend to get a token,
+        and prepares for making API calls.
+        """
         print("\n--- INITIALIZING LIVE BACKEND VECTOR STORE ---\n")
-        self.base_url = base_url.rstrip("/")
+        
+        if not all([openai_api_key, base_url, username, password]):
+            raise ValueError("Missing one or more required arguments for VectorStore initialization.")
+
+        self.base_url = base_url
         self.embeddings = OpenAIEmbeddings(openai_api_key=openai_api_key)
+
         self.username = username
         self.password = password
-        self.headers = {}
         self._token_lock = threading.Lock()
+        
+        # --- NEW: Automatic Token Authentication ---
+        print("Attempting to log in as superuser to get auth token...")
         self._refresh_token()
 
-    def _refresh_token(self):
-        """Authenticates as a superuser to access management endpoints."""
+    def _fetch_token(self) -> str:
+        login_response = requests.post(
+            f"{self.base_url}/api/superuser/login/",
+            json={"username": self.username, "password": self.password},
+        )
+        login_response.raise_for_status()
+        data: Any = login_response.json()
+        token = data.get("access") if isinstance(data, dict) else None
+        if not token:
+            raise ValueError("Login succeeded but no 'access' token was found.")
+        return token
+
+    def _refresh_token(self) -> None:
         with self._token_lock:
-            login_url = f"{self.base_url}/api/superuser/login/"
-            payload = {"username": self.username, "password": self.password}
-            try:
-                res = requests.post(login_url, json=payload)
-                res.raise_for_status()
-                token = res.json().get('access')
-                self.headers = {"Authorization": f"Bearer {token}"}
-                print("[BACKEND_API] Superuser authentication successful.")
-            except Exception as e:
-                print(f"[BACKEND_API] FATAL: Superuser login failed: {e}")
+            api_token = self._fetch_token()
+            self.headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_token}",
+            }
+            print("Login successful. Auth token acquired.")
 
-    def _request_with_refresh(self, method, url, **kwargs):
-        """Helper to auto-retry with a fresh token if the current one expires."""
-        res = requests.request(method, url, headers=self.headers, **kwargs)
-        if res.status_code in [401, 403]:
-            print("[BACKEND_API] Token expired or unauthorized. Refreshing...")
-            self._refresh_token()
-            res = requests.request(method, url, headers=self.headers, **kwargs)
-        return res
-
-    # --- 1. CHAT OPERATIONS ---
-
-    def query(self, query_text, business_id):
-        """Retrieves relevant text chunks from the vector database for RAG."""
-        print(f"[BACKEND_API] Querying knowledge for business: {business_id}")
-        vector = self.embeddings.embed_query(query_text)
-        url = f"{self.base_url}/ai/vectors/query/"
-        payload = {"business_id": business_id, "query_vector": vector}
-        res = self._request_with_refresh("post", url, json=payload)
-        return [r["metadata"]["text"] for r in res.json().get("results", [])]
-
-    # --- 2. MANAGEMENT OPERATIONS (ONBOARDING) ---
-
-    def get_business_config(self, business_id):
-        """Fetches the current Avatar/Voice configuration for a business."""
-        url = f"{self.base_url}/api/dashboard/business/{business_id}/"
-        res = self._request_with_refresh("get", url)
-        data = res.json()
-        return data.get("avatarconfig", data)
-
-    def get_business_documents(self, business_id: str) -> dict:
-        """Fetches the list of knowledge documents (PDFs) uploaded to DRF."""
-        url = f"{self.base_url}/api/dashboard/knowledge/documents/?business={business_id}&status=ready"
-        res = self._request_with_refresh("get", url)
-        return res.json()
-
-    def register_context_to_backend(self, business_id: int, uuid_heygen: str, title: str):
-        """Links the new HeyGen Context UUID to the business in your DRF backend."""
-        url = f"{self.base_url}/ai/contexts/"
-        payload = {
-            "business_id": business_id,
-            "uuid_heygen": uuid_heygen,
-            "title": title
-        }
-        res = self._request_with_refresh("post", url, json=payload)
-        return res.json()
-
-    def download_and_read_file(self, file_url: str, file_type: str) -> str:
-        """
-        Downloads a knowledge file from DRF using the Superuser token.
-        Fixes 'invalid pdf header' by ensuring authentication is sent.
-        """
-        if not file_url.startswith("http"):
-            file_url = requests.compat.urljoin(self.base_url, file_url)
-            
-        print(f"[BACKEND_CLIENT] Downloading authenticated file: {file_url}")
-        
-        # CRITICAL FIX: Use the authenticated helper instead of a direct requests.get
-        response = self._request_with_refresh("GET", file_url)
-        
-        if response.status_code != 200:
-            print(f"❌ Error: Backend returned {response.status_code} for file download.")
-            print(f"DEBUG Response Body: {response.text[:100]}")
+    @staticmethod
+    def _response_text_snippet(response: requests.Response, limit: int = 500) -> str:
+        try:
+            return (response.text or "")[:limit]
+        except Exception:
             return ""
 
-        file_suffix = f".{file_type.lower()}"
-        with tempfile.NamedTemporaryFile(delete=False, suffix=file_suffix) as tmp_file:
-            tmp_file.write(response.content)
-            tmp_file_path = tmp_file.name
-
-        content = ""
+    def _is_auth_problem(self, response: requests.Response) -> bool:
+        if response.status_code == 401:
+            return True
+        if response.status_code != 403:
+            return False
+        body_text = ""
         try:
-            from langchain_community.document_loaders import PyPDFLoader, TextLoader, Docx2txtLoader
-
-            if file_type == "pdf":
-                loader = PyPDFLoader(tmp_file_path)
-            elif file_type == "docx":
-                loader = Docx2txtLoader(tmp_file_path)
-            elif file_type == "txt":
-                loader = TextLoader(tmp_file_path, encoding='utf-8')
+            data: Any = response.json()
+            if isinstance(data, dict):
+                body_text = str(data.get("detail") or data.get("message") or data)
             else:
-                return ""
+                body_text = str(data)
+        except Exception:
+            body_text = self._response_text_snippet(response)
+        body_text = (body_text or "").lower()
+        return any(x in body_text for x in ["token", "jwt", "authorization", "credentials", "expired", "invalid", "not authenticated", "authentication"]) 
 
-            documents = loader.load()
-            content = "\n".join([doc.page_content for doc in documents])
-        
-        except Exception as e:
-            print(f"❌ Error extracting text from {file_type}: {e}")
-        
-        finally:
-            if os.path.exists(tmp_file_path):
-                os.unlink(tmp_file_path)
+    def _request_with_refresh(self, method: str, url: str, **kwargs) -> requests.Response:
+        method = method.upper()
+        response = requests.request(method, url, headers=self.headers, **kwargs)
+        if self._is_auth_problem(response):
+            print("[BACKEND_API] Auth failed. Refreshing token and retrying once...")
+            self._refresh_token()
+            response = requests.request(method, url, headers=self.headers, **kwargs)
 
-        return content
+        try:
+            response.raise_for_status()
+        except Exception as exc:
+            snippet = self._response_text_snippet(response)
+            raise requests.HTTPError(
+                f"Backend vector request failed ({response.status_code}) for {method} {url}. Body={snippet}",
+                response=response,
+            ) from exc
+        return response
+
+    def upsert(self, documents: list, client_id: str):
+        """
+        Creates embeddings and sends them to the backend's /insert/ endpoint.
+        """
+        import logging
+        logger = logging.getLogger(__name__)
+        
+        logger.info(f"[BACKEND_API] ACTION: Upsert for client '{client_id}' with {len(documents)} documents")
+        
+        if not documents:
+            logger.warning(f"[BACKEND_API] No documents to upsert for client '{client_id}'")
+            return {"status": "skipped", "reason": "no documents"}
+        
+        try:
+            chunk_texts = [doc.page_content for doc in documents]
+            vectors = self.embeddings.embed_documents(chunk_texts)
+        except Exception as embed_exc:
+            logger.error(f"[BACKEND_API] Failed to create embeddings: {embed_exc}")
+            raise
+        
+        vectors_to_upsert = []
+        for i, (doc, vec) in enumerate(zip(documents, vectors)):
+            vectors_to_upsert.append({
+                "id": f"{client_id}_chunk_{i}",
+                "embedding": vec,
+                "metadata": { "text": doc.page_content, "page": doc.metadata.get('page', 0) }
+            })
+        
+        payload = {"business_id": client_id, "vectors": vectors_to_upsert}
+        
+        logger.info(f"[BACKEND_API] Sending {len(vectors_to_upsert)} vectors to the /insert/ endpoint...")
+        response = self._request_with_refresh(
+            "post",
+            f"{self.base_url}/ai/vectors/insert/",
+            json=payload,
+        )
+        
+        logger.info(f"[BACKEND_API] Upsert successful for client '{client_id}'.")
+        return response.json()
+
+    def query(self, query_text: str, client_id: str, top_k: int = 5) -> list[str]:
+        """
+        Creates a query embedding and gets relevant chunks from the backend's /query/ endpoint.
+        Returns empty list on any failure to prevent crashes.
+        """
+        import logging
+        logger = logging.getLogger(__name__)
+        
+        try:
+            logger.debug(f"[BACKEND_API] ACTION: Query for client '{client_id}'")
+            
+            # Create embedding for the query
+            try:
+                query_vector = self.embeddings.embed_query(query_text)
+            except Exception as embed_exc:
+                logger.error(f"[BACKEND_API] Failed to create query embedding: {embed_exc}")
+                return []
+            
+            payload = {"business_id": client_id, "query_vector": query_vector, "top_k": top_k}
+
+            logger.debug(f"[BACKEND_API] Sending query to the /query/ endpoint for client: '{client_id}'")
+            response = self._request_with_refresh(
+                "post",
+                f"{self.base_url}/ai/vectors/query/",
+                json=payload,
+            )
+
+            # Safely parse response
+            try:
+                response_data = response.json()
+            except Exception as json_exc:
+                logger.error(f"[BACKEND_API] Failed to parse query response JSON: {json_exc}")
+                return []
+            
+            results = response_data.get("results", []) if isinstance(response_data, dict) else []
+            
+            # Safely extract text from results
+            retrieved_texts = []
+            for result in results:
+                if isinstance(result, dict):
+                    metadata = result.get("metadata", {})
+                    if isinstance(metadata, dict) and "text" in metadata:
+                        retrieved_texts.append(metadata["text"])
+            
+            logger.info(f"[BACKEND_API] Retrieved {len(retrieved_texts)} relevant chunks for client '{client_id}'.")
+            return retrieved_texts
+            
+        except requests.HTTPError as http_exc:
+            logger.error(f"[BACKEND_API] HTTP error during query: {http_exc}")
+            raise  # Re-raise HTTP errors to trigger proper error handling
+        except Exception as exc:
+            logger.error(f"[BACKEND_API] Unexpected error during query: {exc}")
+            return []  # Return empty list for other errors to allow graceful degradation
