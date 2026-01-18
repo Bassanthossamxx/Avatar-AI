@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.swp
+*.swo
+.env
+venv/
+.env.local
+.git
+.gitignore
+.idea
+.vscode
+*.log

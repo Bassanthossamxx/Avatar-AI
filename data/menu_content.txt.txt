@@ -1,0 +1,40 @@
+menu_content.txt
+# Bob's Burger Bistro - Official Menu & FAQ
+
+## Our Story
+Welcome to Bob's Burger Bistro, where we've been serving the community with passion since 2015. We believe in fresh, locally-sourced ingredients and classic flavors. Our mission is to provide a welcoming atmosphere for friends and family.
+
+## Opening Hours
+- Monday - Thursday: 11:00 AM - 10:00 PM
+- Friday - Saturday: 11:00 AM - 11:00 PM
+- Sunday: 12:00 PM - 9:00 PM
+
+## Menu
+
+### Burgers
+All burgers are served with a side of our signature crispy fries.
+
+**The Classic Bob** - $12.50
+A juicy all-beef patty with cheddar cheese, lettuce, tomato, onion, and our secret house sauce on a brioche bun.
+
+**The Spicy Bob** - $13.50
+Our classic patty kicked up a notch with pepper jack cheese, jalapenos, and a fiery chipotle aioli.
+
+**The Vegan Voyager** - $14.00
+A delicious plant-based patty from Beyond Meat, topped with vegan cheese, avocado, arugula, and a garlic-herb spread on a whole wheat bun. This is our primary vegan option.
+
+### Sides
+- Crispy Fries (included with burgers)
+- Onion Rings - $5.00
+- Sweet Potato Fries - $6.00
+
+## Frequently Asked Questions (FAQ)
+
+**Q: Do you offer any gluten-free options?**
+A: Yes! We can substitute any of our buns for a gluten-free bun for an additional $1.50. Please note that while we take precautions, our kitchen is not a certified gluten-free environment.
+
+**Q: Are you pet-friendly?**
+A: We love pets! Our outdoor patio seating area is pet-friendly. However, pets are not allowed inside the main restaurant area.
+
+**Q: How do I make a reservation?**
+A: For parties of 6 or more, please call us at (555) 123-4567. For smaller groups, we operate on a walk-in basis.

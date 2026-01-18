@@ -1,0 +1,524 @@
+
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+from typing import Iterable, Optional
+
+import requests
+
+try:
+    from openai import OpenAI  # type: ignore
+except Exception:  # pragma: no cover
+    OpenAI = None  # type: ignore
+
+logger = logging.getLogger(__name__)
+
+def _default_liveavatar_contexts_url() -> str:
+    base = (os.getenv("LIVEAVATAR_BASE_URL") or "https://api.liveavatar.com").rstrip("/")
+    return f"{base}/v1/contexts"
+
+
+LIVEAVATAR_CONTEXTS_URL = _default_liveavatar_contexts_url()
+
+
+def generate_context_persona(
+    business_name: str,
+    kb_content: str,
+    *,
+    openai_api_key: Optional[str] = None,
+    model: str = "gpt-4o",
+    temperature: float = 0.3,
+) -> str:
+    """Generate the persona/system prompt used to create a HeyGen context.
+
+    Requires:
+        - `openai` python package
+        - `OPENAI_API_KEY` env var (or pass `openai_api_key`)
+    """
+
+    if OpenAI is None:
+        raise RuntimeError(
+            "Missing optional dependency: openai. Install with `pip install openai`."
+        )
+
+    resolved_openai_key = openai_api_key or os.getenv("OPENAI_API_KEY")
+    if not resolved_openai_key:
+        raise ValueError(
+            "Missing OpenAI key. Provide openai_api_key=... or set OPENAI_API_KEY."
+        )
+
+    client = OpenAI(api_key=resolved_openai_key)
+
+    system_instructions = (
+        "You are a professional AI Persona Architect. Your goal is to write a detailed 'System Prompt' "
+        "for a Digital Human Avatar. \n\n"
+        "The output must be a single, cohesive instruction block that defines: \n"
+        f"1. Identity: You are the virtual assistant for '{business_name}'.\n"
+        "2. Knowledge: A concise summary of the core facts provided in the Knowledge Base below.\n"
+        "3. Behavior: You are polite, professional, and helpful. You speak in a natural, human-like tone.\n"
+        "4. Language: You are fully bilingual in Arabic and English.\n"
+        "5. Rules: You only answer questions based on the provided Knowledge Base. "
+        "If the information is missing, politely say you don't know.\n\n"
+        "Write the prompt so it directly instructs the AI on how to act when a user speaks to it."
+    )
+
+    user_input = (
+        f"KNOWLEDGE BASE CONTENT:\n{kb_content}" if kb_content else "KNOWLEDGE BASE CONTENT:\n"
+    )
+
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": system_instructions},
+            {"role": "user", "content": user_input},
+        ],
+        temperature=temperature,
+    )
+
+    persona = response.choices[0].message.content
+    if not persona:
+        raise RuntimeError("OpenAI returned an empty persona prompt.")
+
+    return persona
+
+
+def extract_text_from_file(path: str | os.PathLike[str]) -> str:
+    """Extract text from a local file (PDF/TXT, optional DOCX)."""
+
+    file_path = Path(path)
+    suffix = file_path.suffix.lower().lstrip(".")
+
+    if suffix in {"txt", "md"}:
+        return file_path.read_text(encoding="utf-8", errors="ignore")
+
+    if suffix == "pdf":
+        try:
+            from pypdf import PdfReader  # type: ignore
+        except Exception as e:  # pragma: no cover
+            raise RuntimeError(
+                "Missing optional dependency: pypdf. Install with `pip install pypdf`."
+            ) from e
+
+        reader = PdfReader(str(file_path))
+        parts: list[str] = []
+        for page in reader.pages:
+            parts.append(page.extract_text() or "")
+        return "\n".join(parts).strip()
+
+    if suffix == "docx":
+        try:
+            import docx2txt  # type: ignore
+        except Exception as e:  # pragma: no cover
+            raise RuntimeError(
+                "Missing optional dependency: docx2txt. Install with `pip install docx2txt`."
+            ) from e
+
+        return (docx2txt.process(str(file_path)) or "").strip()
+
+    raise ValueError(f"Unsupported file type: .{suffix}")
+
+
+def make_liveavatar_context_name(*, business_id: int, business_name: str) -> str:
+    marker = f"business:{business_id}:"
+    safe_name = (business_name or "").strip()
+    if not safe_name:
+        safe_name = f"Business {business_id}"
+    return f"{marker}{safe_name}"
+
+
+def _liveavatar_headers(api_key: str) -> dict[str, str]:
+    # Keep header casing aligned with docs for clarity.
+    return {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "X-API-KEY": api_key,
+    }
+
+
+def _liveavatar_get_headers(api_key: str) -> dict[str, str]:
+    return {
+        "accept": "application/json",
+        "X-API-KEY": api_key,
+    }
+
+
+def list_liveavatar_contexts(
+    *,
+    api_key: Optional[str] = None,
+    timeout_seconds: int = 30,
+    page: int = 1,
+    page_size: int = 100,
+    liveavatar_url: str = LIVEAVATAR_CONTEXTS_URL,
+    request_id: str | None = None,
+) -> dict:
+    """List contexts from LiveAvatar.
+
+    Docs:
+        GET https://api.liveavatar.com/v1/contexts?page=1&page_size=20
+    """
+
+    resolved_api_key = api_key or os.getenv("LIVEAVATAR_API_KEY")
+    if not resolved_api_key:
+        raise ValueError(
+            "Missing API key. Provide api_key=... or set LIVEAVATAR_API_KEY."
+        )
+
+    if request_id:
+        logger.info(
+            "[LIVEAVATAR] request_id=%s Listing contexts page=%s page_size=%s url=%s",
+            request_id,
+            page,
+            page_size,
+            liveavatar_url,
+        )
+
+    res = requests.get(
+        liveavatar_url,
+        headers=_liveavatar_get_headers(resolved_api_key),
+        params={"page": page, "page_size": page_size},
+        timeout=timeout_seconds,
+    )
+    res.raise_for_status()
+    payload = res.json() if res.content else {}
+    if request_id:
+        try:
+            count = payload.get("data", {}).get("count")
+            results = payload.get("data", {}).get("results")
+            logger.info(
+                "[LIVEAVATAR] request_id=%s List OK status=%s count=%s results_len=%s",
+                request_id,
+                res.status_code,
+                count,
+                len(results) if isinstance(results, list) else None,
+            )
+        except Exception:
+            logger.info(
+                "[LIVEAVATAR] request_id=%s List OK status=%s (could not summarize payload)",
+                request_id,
+                res.status_code,
+            )
+    return payload
+
+
+def create_liveavatar_context(
+    name: str,
+    prompt: str,
+    *,
+    api_key: Optional[str] = None,
+    timeout_seconds: int = 30,
+    opening_text: str | None = "Hello!",
+    links: list[dict] | None = None,
+    liveavatar_url: str = LIVEAVATAR_CONTEXTS_URL,
+    request_id: str | None = None,
+) -> Optional[str]:
+    """Create a LiveAvatar context and return its `id`.
+
+    Docs:
+        POST https://api.liveavatar.com/v1/contexts
+        Body: {name, prompt, opening_text, links}
+    """
+
+    resolved_api_key = api_key or os.getenv("LIVEAVATAR_API_KEY")
+    if not resolved_api_key:
+        raise ValueError(
+            "Missing API key. Provide api_key=... or set LIVEAVATAR_API_KEY."
+        )
+
+    # Per docs, opening_text is required (string | null). `links` can be omitted.
+    payload: dict = {
+        "name": name,
+        "prompt": prompt,
+        "opening_text": opening_text,
+    }
+    if links is not None:
+        payload["links"] = links
+
+    try:
+        if request_id:
+            logger.info(
+                "[LIVEAVATAR] request_id=%s Creating context name=%s url=%s",
+                request_id,
+                name,
+                liveavatar_url,
+            )
+        else:
+            logger.info("[LIVEAVATAR] Creating context: %s", name)
+
+        res = requests.post(
+            liveavatar_url,
+            headers=_liveavatar_headers(resolved_api_key),
+            json=payload,
+            timeout=timeout_seconds,
+        )
+
+        if res.status_code != 200:
+            logger.error(
+                "[LIVEAVATAR] Create context failed status=%s body=%s",
+                res.status_code,
+                res.text,
+            )
+            return None
+
+        data = (res.json() or {}).get("data") or {}
+        context_id = data.get("id")
+        if context_id:
+            if request_id:
+                logger.info(
+                    "[LIVEAVATAR] request_id=%s Create OK id=%s",
+                    request_id,
+                    context_id,
+                )
+            return str(context_id)
+
+        logger.error("[LIVEAVATAR] 200 OK but missing id. Body=%s", res.text)
+        return None
+
+    except requests.RequestException as e:
+        logger.exception("[LIVEAVATAR] Request exception: %s", e)
+        return None
+    except Exception as e:
+        logger.exception("[LIVEAVATAR] Unexpected exception: %s", e)
+        return None
+
+
+def find_existing_liveavatar_context_id_for_business(
+    *,
+    business_id: int,
+    api_key: Optional[str] = None,
+    timeout_seconds: int = 30,
+    liveavatar_url: str = LIVEAVATAR_CONTEXTS_URL,
+    max_pages: int = 25,
+    page_size: int = 100,
+    request_id: str | None = None,
+) -> Optional[str]:
+    """Return existing context id if one is found for the business.
+
+    Matching rule: context name starts with `business:{business_id}:`.
+    """
+
+    marker = f"business:{business_id}:"
+
+    if request_id:
+        logger.info(
+            "[LIVEAVATAR] request_id=%s Searching existing context marker=%s max_pages=%s page_size=%s",
+            request_id,
+            marker,
+            max_pages,
+            page_size,
+        )
+
+    for page in range(1, max_pages + 1):
+        payload = list_liveavatar_contexts(
+            api_key=api_key,
+            timeout_seconds=timeout_seconds,
+            page=page,
+            page_size=page_size,
+            liveavatar_url=liveavatar_url,
+            request_id=request_id,
+        )
+
+        data = payload.get("data") if isinstance(payload, dict) else None
+        results = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(results, list):
+            return None
+
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")
+            if name.startswith(marker):
+                existing_id = item.get("id")
+                if existing_id:
+                    if request_id:
+                        logger.info(
+                            "[LIVEAVATAR] request_id=%s Found existing context id=%s name=%s",
+                            request_id,
+                            existing_id,
+                            name,
+                        )
+                    return str(existing_id)
+
+        next_val = data.get("next") if isinstance(data, dict) else None
+        if not next_val:
+            break
+
+    return None
+
+
+def ensure_liveavatar_context_for_business(
+    *,
+    business_id: int,
+    business_name: str,
+    prompt: str,
+    api_key: Optional[str] = None,
+    timeout_seconds: int = 30,
+    opening_text: str | None = "Hello!",
+    liveavatar_url: str = LIVEAVATAR_CONTEXTS_URL,
+) -> tuple[Optional[str], bool, str]:
+    """Find existing context or create a new one.
+
+    Returns: (context_id|None, created_new, context_name)
+    """
+
+    context_name = make_liveavatar_context_name(
+        business_id=business_id,
+        business_name=business_name,
+    )
+
+    existing_id = find_existing_liveavatar_context_id_for_business(
+        business_id=business_id,
+        api_key=api_key,
+        timeout_seconds=timeout_seconds,
+        liveavatar_url=liveavatar_url,
+    )
+    if existing_id:
+        return existing_id, False, context_name
+
+    created_id = create_liveavatar_context(
+        context_name,
+        prompt,
+        api_key=api_key,
+        timeout_seconds=timeout_seconds,
+        opening_text=opening_text,
+        liveavatar_url=liveavatar_url,
+    )
+    return created_id, True, context_name
+
+
+def build_backend_kb_content(
+    business_id: str,
+    *,
+    language: str = "both",
+) -> str:
+    """Build KB content from this repo's backend (answers + documents).
+
+    This is repo-specific because it depends on `BackendClient`.
+    """
+
+    from services.app_state import get_backend_client
+
+    backend_client = get_backend_client()
+
+    answers_response = backend_client.get_business_answers(business_id)
+    answers = answers_response.get("results", []) if answers_response else []
+
+    documents_response = backend_client.get_business_documents(business_id)
+    document_list = documents_response.get("results", []) if documents_response else []
+
+    document_contents: list[str] = []
+    for doc_info in document_list:
+        file_url = doc_info.get("file_url")
+        file_type = (doc_info.get("file_type") or "").lower()
+        if not file_url or not file_type:
+            continue
+
+        try:
+            content = backend_client.download_and_read_file(
+                file_url=file_url,
+                file_type=file_type,
+            )
+        except Exception as exc:
+            doc_id = doc_info.get("id")
+            logger.warning(
+                "Failed to read backend document id=%s type=%s url=%s. Skipping. Error=%s",
+                doc_id,
+                file_type,
+                file_url,
+                exc,
+            )
+            content = ""
+
+        if content:
+            document_contents.append(content)
+
+    mode = (language or "both").lower().strip()
+
+    parts: list[str] = []
+    parts.append("## Frequently Asked Questions and Answers\n")
+    for item in answers:
+        qd = item.get("question_details") or {}
+        label_en = (qd.get("label_en") or "").strip() if isinstance(qd, dict) else ""
+        label_ar = (qd.get("label_ar") or "").strip() if isinstance(qd, dict) else ""
+
+        if mode == "ar":
+            question_label = label_ar or label_en or "Unknown Question"
+        elif mode == "en":
+            question_label = label_en or label_ar or "Unknown Question"
+        else:
+            # bilingual
+            if label_en and label_ar and label_en != label_ar:
+                question_label = f"{label_en} / {label_ar}"
+            else:
+                question_label = label_en or label_ar or "Unknown Question"
+
+        answer_text = item.get("answer_text") or ""
+        if answer_text:
+            parts.append(f"Q: {question_label}\nA: {answer_text}\n")
+
+    if document_contents:
+        parts.append("## Additional Information from Documents\n")
+        parts.append("\n\n---\n\n".join(filter(None, document_contents)))
+
+    return "\n".join(parts).strip()
+
+
+def setup_liveavatar_context(
+    business_name: str,
+    *,
+    kb_content: Optional[str] = None,
+    kb_files: Optional[Iterable[str | os.PathLike[str]]] = None,
+    business_id: int | None = None,
+    openai_api_key: Optional[str] = None,
+    openai_model: str = "gpt-4o",
+    openai_temperature: float = 0.3,
+    liveavatar_api_key: Optional[str] = None,
+    opening_text: str | None = "Hello!",
+) -> tuple[Optional[str], str]:
+    """End-to-end helper: build persona prompt then create LiveAvatar context.
+
+    Provide either `kb_content` (already-extracted text) OR `kb_files`.
+    Returns: (context_id|None, persona_prompt)
+    """
+
+    combined_kb = kb_content or ""
+    if kb_files:
+        file_texts: list[str] = []
+        for file_path in kb_files:
+            file_texts.append(extract_text_from_file(file_path))
+        combined_kb = (combined_kb + "\n\n" + "\n\n".join(file_texts)).strip()
+
+    if not combined_kb:
+        combined_kb = (
+            f"{business_name} is a high-quality business dedicated to excellent customer service."
+        )
+
+    persona_prompt = generate_context_persona(
+        business_name,
+        combined_kb,
+        openai_api_key=openai_api_key,
+        model=openai_model,
+        temperature=openai_temperature,
+    )
+
+    # Prefer idempotent flow if business_id is provided (recommended for production).
+    if business_id is not None:
+        context_id, _created_new, _context_name = ensure_liveavatar_context_for_business(
+            business_id=business_id,
+            business_name=business_name,
+            prompt=persona_prompt,
+            api_key=liveavatar_api_key,
+            opening_text=opening_text,
+        )
+    else:
+        # Standalone fallback: create a context with a simple name.
+        context_id = create_liveavatar_context(
+            f"{business_name} Identity",
+            persona_prompt,
+            api_key=liveavatar_api_key,
+            opening_text=opening_text,
+        )
+
+    return context_id, persona_prompt
