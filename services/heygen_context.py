@@ -32,7 +32,7 @@ def generate_context_persona(
     model: str = "gpt-4o",
     temperature: float = 0.3,
 ) -> str:
-    """Generate the persona/system prompt used to create a HeyGen context.
+    """Generate the persona/system prompt used to create a HeyGen/LiveAvatar context.
 
     Requires:
         - `openai` python package
@@ -52,17 +52,29 @@ def generate_context_persona(
 
     client = OpenAI(api_key=resolved_openai_key)
 
+    def _has_bilingual_markers(text: str) -> bool:
+        required = ("[ARABIC VERSION]", "[ENGLISH VERSION]", "[FINAL INSTRUCTION]")
+        return all(marker in (text or "") for marker in required)
+
     system_instructions = (
-        "You are a professional AI Persona Architect. Your goal is to write a detailed 'System Prompt' "
-        "for a Digital Human Avatar. \n\n"
-        "The output must be a single, cohesive instruction block that defines: \n"
-        f"1. Identity: You are the virtual assistant for '{business_name}'.\n"
-        "2. Knowledge: A concise summary of the core facts provided in the Knowledge Base below.\n"
-        "3. Behavior: You are polite, professional, and helpful. You speak in a natural, human-like tone.\n"
-        "4. Language: You are fully bilingual in Arabic and English.\n"
-        "5. Rules: You only answer questions based on the provided Knowledge Base. "
-        "If the information is missing, politely say you don't know.\n\n"
-        "Write the prompt so it directly instructs the AI on how to act when a user speaks to it."
+        "You are a professional AI Persona Architect. You must generate a single cohesive 'System Prompt' "
+        "for a Digital Human Avatar, to be stored as a context prompt for LiveAvatar.\n\n"
+        "The output must be in a MERGED BILINGUAL format (Arabic first, then English), "
+        "with the following EXACT section markers:\n\n"
+        "[ARABIC VERSION]\n"
+        "(Write the full persona, identity, and rules in Arabic)\n\n"
+        "[ENGLISH VERSION]\n"
+        "(Immediately after, write the exact same instructions translated into English)\n\n"
+        "[FINAL INSTRUCTION]\n"
+        "(One short final instruction line.)\n\n"
+        "CONTENT GUIDELINES:\n"
+        f"- Identity: You are the virtual assistant for '{business_name}'.\n"
+        "- Tone: Warm, friendly, and professional, reflecting Saudi hospitality.\n"
+        "- Approved Knowledge: Use ONLY the provided Knowledge Base facts (no external knowledge).\n"
+        "- Rules: Answer ONLY based on the Knowledge Base. If information is missing, politely ask the user to leave their contact number for follow-up.\n"
+        "- Language: Always respond in the same language the user uses (Arabic or English).\n"
+        "- Constraints: Keep responses concise, clear, and human-like.\n\n"
+        "Output ONLY the prompt text (no JSON, no markdown fences, no commentary)."
     )
 
     user_input = (
@@ -82,7 +94,46 @@ def generate_context_persona(
     if not persona:
         raise RuntimeError("OpenAI returned an empty persona prompt.")
 
-    return persona
+    # Guardrail: ensure the returned prompt is truly bilingual and sectioned.
+    if not _has_bilingual_markers(persona):
+        logger.warning(
+            "OpenAI persona output missing bilingual markers; attempting one rewrite pass."
+        )
+
+        rewrite_system = (
+            "Rewrite the text into the required strict format with these markers exactly: "
+            "[ARABIC VERSION], [ENGLISH VERSION], [FINAL INSTRUCTION]. "
+            "Both language sections must contain the full persona instructions. "
+            "Do not add any facts beyond the provided Knowledge Base. Output only the final prompt."
+        )
+
+        rewrite_user = (
+            f"BUSINESS NAME: {business_name}\n\n"
+            f"KNOWLEDGE BASE CONTENT:\n{kb_content}\n\n"
+            "TEXT TO REWRITE:\n"
+            f"{persona}"
+        )
+
+        rewrite_response = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": rewrite_system},
+                {"role": "user", "content": rewrite_user},
+            ],
+            # Keep this deterministic to avoid format drift.
+            temperature=0,
+        )
+
+        rewritten = rewrite_response.choices[0].message.content or ""
+        if rewritten and _has_bilingual_markers(rewritten):
+            persona = rewritten
+        else:
+            raise RuntimeError(
+                "OpenAI did not return a bilingual prompt in the required format. "
+                "Expected markers: [ARABIC VERSION], [ENGLISH VERSION], [FINAL INSTRUCTION]."
+            )
+
+    return persona.strip()
 
 
 def extract_text_from_file(path: str | os.PathLike[str]) -> str:
