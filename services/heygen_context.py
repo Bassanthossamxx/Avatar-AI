@@ -76,8 +76,10 @@ def generate_context_persona(
         "- Tone: Warm, friendly, and professional, reflecting Saudi hospitality.\n"
         "- Approved Knowledge: Include ONLY the provided Knowledge Base facts (no external knowledge).\n"
         "- Rules: Answer ONLY based on this embedded Knowledge Base. If information is missing, politely ask the user to leave their contact number for follow-up.\n"
-        "- Language: Always respond in the same language the user uses (Arabic or English).\n"
+        "- Language: Default to Arabic. If the user speaks/types in English, respond fully in English.\n"
         "- Constraints: Keep responses concise, clear, and human-like.\n\n"
+        "FORBIDDEN CONTENT:\n"
+        "- Do NOT include any internal identifiers or IDs in the prompt (e.g.,NAME OF CONTEXT, business_id, context_id, UUIDs, or strings like 'business:92').\n\n"
         "Output ONLY the prompt text (no JSON, no markdown fences, no commentary)."
     )
 
@@ -111,6 +113,8 @@ def generate_context_persona(
             "[ARABIC VERSION], [ENGLISH VERSION], [FINAL INSTRUCTION]. "
             "Both language sections must contain the full persona instructions. "
             "Do not add any facts beyond the provided Knowledge Base. Output only the final prompt."
+            "\nAdditional rules: Default to Arabic; if the user speaks English, respond in English. "
+            "Do NOT include any internal identifiers or IDs (business_id, context_id, UUIDs, or 'business:92' strings)."
         )
 
         rewrite_user = (
