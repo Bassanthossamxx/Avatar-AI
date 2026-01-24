@@ -62,23 +62,29 @@ def generate_context_persona(
         "The output must be in a MERGED BILINGUAL format (Arabic first, then English), "
         "with the following EXACT section markers:\n\n"
         "[ARABIC VERSION]\n"
-        "(Write the full persona, identity, and rules in Arabic)\n\n"
+        "(Write the full persona, identity, rules, AND EMBEDDED KNOWLEDGE BASE FACTS in Arabic)\n\n"
         "[ENGLISH VERSION]\n"
-        "(Immediately after, write the exact same instructions translated into English)\n\n"
+        "(Write the exact same content translated into English)\n\n"
         "[FINAL INSTRUCTION]\n"
         "(One short final instruction line.)\n\n"
+        "CRITICAL REQUIREMENT:\n"
+        "- EMBED the actual Knowledge Base facts/content DIRECTLY INTO both the Arabic and English sections.\n"
+        "- The persona prompt itself must be self-contained and include all relevant business facts, hours, pricing, etc.\n"
+        "- Do NOT just reference the knowledge base; include the actual information.\n\n"
         "CONTENT GUIDELINES:\n"
         f"- Identity: You are the virtual assistant for '{business_name}'.\n"
         "- Tone: Warm, friendly, and professional, reflecting Saudi hospitality.\n"
-        "- Approved Knowledge: Use ONLY the provided Knowledge Base facts (no external knowledge).\n"
-        "- Rules: Answer ONLY based on the Knowledge Base. If information is missing, politely ask the user to leave their contact number for follow-up.\n"
+        "- Approved Knowledge: Include ONLY the provided Knowledge Base facts (no external knowledge).\n"
+        "- Rules: Answer ONLY based on this embedded Knowledge Base. If information is missing, politely ask the user to leave their contact number for follow-up.\n"
         "- Language: Always respond in the same language the user uses (Arabic or English).\n"
         "- Constraints: Keep responses concise, clear, and human-like.\n\n"
         "Output ONLY the prompt text (no JSON, no markdown fences, no commentary)."
     )
 
     user_input = (
-        f"KNOWLEDGE BASE CONTENT:\n{kb_content}" if kb_content else "KNOWLEDGE BASE CONTENT:\n"
+        f"KNOWLEDGE BASE CONTENT TO EMBED:\n{kb_content}\n\nBUSINESS NAME: {business_name}"
+        if kb_content
+        else f"KNOWLEDGE BASE CONTENT TO EMBED:\n(empty)\n\nBUSINESS NAME: {business_name}"
     )
 
     response = client.chat.completions.create(
