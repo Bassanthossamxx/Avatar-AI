@@ -52,7 +52,7 @@ logging.basicConfig(level=getattr(logging, _log_level, logging.INFO))
 
 # LiveAvatar (HeyGen) endpoints
 # POST /heygen/session
-# Body: { business_id, avatar_id, context_id, language? (defaults to en) }
+# Body: { business_id, admin_id, avatar_id, voice_id, context_id, language? (defaults to en) }
 app.include_router(heygen_liveavatar_router, prefix="/heygen", tags=["heygen-liveavatar"])
 
 

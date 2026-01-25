@@ -19,7 +19,7 @@ See [docs/flutter_integration.md](docs/flutter_integration.md) for login + requi
 ## LiveAvatar
 
 This service exposes:
-- `POST /heygen/session`: Create a LiveAvatar session token (requires `avatar_id` + `context_id`).
+- `POST /heygen/session`: Create a LiveAvatar session token (requires `avatar_id` + `voice_id` + `context_id`).
 - `POST /heygen/context`: Create a LiveAvatar context for a business (resolve business by admin email, build KB from backend, generate persona with OpenAI, list contexts to reuse if already created, otherwise create a new one).
 
 Required env vars:

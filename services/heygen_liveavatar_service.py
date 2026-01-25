@@ -15,6 +15,7 @@ class LiveAvatarService:
         self,
         *,
         avatar_id: str,
+        voice_id: str,
         language: str = "en",
         context_id: str,
         request_id: str | None = None,
@@ -23,6 +24,7 @@ class LiveAvatarService:
             "mode": "FULL",
             "avatar_id": avatar_id,
             "avatar_persona": {
+                "voice_id": voice_id,
                 "context_id": context_id,
                 "language": language or "en",
             },
@@ -34,7 +36,7 @@ class LiveAvatarService:
         if request_id:
             print(
                 f"[HEYGEN] request_id={request_id} LiveAvatar payload built "
-                f"(avatar_id={avatar_id}, context_id={context_id}, language={language or 'en'})"
+                f"(avatar_id={avatar_id}, voice_id={voice_id}, context_id={context_id}, language={language or 'en'})"
             )
 
         return await self.client.create_session_token(payload, request_id=request_id)

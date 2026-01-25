@@ -63,6 +63,9 @@ class CreateSessionTokenRequest(BaseModel):
         examples=[48],
     )
     avatar_id: str = Field(..., description="LiveAvatar avatar_id", examples=["test"])
+    voice_id: str = Field(
+        ..., description="LiveAvatar voice_id (required)", min_length=1, examples=["test"]
+    )
     context_id: str = Field(..., description="LiveAvatar context_id", examples=["test"])
     language: str = Field(
         "en",
@@ -105,7 +108,7 @@ async def create_session_token(body: CreateSessionTokenRequest):
 
     print(
         f"\n--- [HEYGEN] Received session request request_id={request_id} "
-        f"business_id={body.business_id} admin_id={body.admin_id} avatar_id={body.avatar_id} context_id={body.context_id} language={body.language} ---"
+        f"business_id={body.business_id} admin_id={body.admin_id} avatar_id={body.avatar_id} voice_id={body.voice_id} context_id={body.context_id} language={body.language} ---"
     )
 
     try:
@@ -165,6 +168,7 @@ async def create_session_token(body: CreateSessionTokenRequest):
                             "business_id": "65",
                             "admin_id": 48,
                             "avatar_id": "200eba85-74c0-4210-8670-81ceab4efd0d",
+                            "voice_id": "2a3f7b5a-voice-id",
                             "context_id": "2cceb171-fb8a-4db3-830f-b6986355db38",
                             "language": "en",
                         },
@@ -175,6 +179,7 @@ async def create_session_token(body: CreateSessionTokenRequest):
         print(f"[HEYGEN] request_id={request_id} Step 1/3: Calling LiveAvatar upstream...")
         upstream = await service.create_full_session_token(
             avatar_id=body.avatar_id,
+            voice_id=body.voice_id,
             context_id=body.context_id,
             language=body.language,
             request_id=request_id,
@@ -202,11 +207,12 @@ async def create_session_token(body: CreateSessionTokenRequest):
                 "error_code": "LIVEAVATAR_REQUEST_FAILED",
                 "message": "LiveAvatar session token request failed.",
                 "hint": {
-                    "for_flutter": "Verify you are POSTing JSON with required fields and Content-Type: application/json. language is optional and defaults to en.",
+                    "for_flutter": "Verify you are POSTing JSON with required fields (including voice_id) and Content-Type: application/json. language is optional and defaults to en.",
                     "sample_body": {
                         "business_id": "26",
                         "admin_id": 48,
                         "avatar_id": "test",
+                        "voice_id": "test",
                         "context_id": "test",
                         "language": "en",
                     },

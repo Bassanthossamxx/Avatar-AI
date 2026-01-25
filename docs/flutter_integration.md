@@ -80,6 +80,7 @@ Store these values (secure storage recommended):
 - `admin.business` → this is your `business_id`
 - `avatarconfig.avatar_uuid_heygen` → this is your `avatar_id` for `/heygen/session`
 - `avatarconfig.context_uuid_heygen` → this is your `context_id` for `/heygen/session`
+- `voice_id` → required for `/heygen/session` (must be provided by your HeyGen/LiveAvatar setup; store it in backend config or ship it in your app config)
 - `heygen_api_key` (not required for calling AI Core endpoints, but keep it for other HeyGen-related features)
 
 ---
@@ -109,6 +110,7 @@ Required:
 - `business_id`
 - `admin_id`
 - `avatar_id`
+- `voice_id`
 - `context_id`
 
 Optional:
@@ -119,6 +121,7 @@ Optional:
   "business_id": "65",
   "admin_id": 53,
   "avatar_id": "200eba85-74c0-4210-8670-81ceab4efd0d",
+  "voice_id": "test",
   "context_id": "2cceb171-fb8a-4db3-830f-b6986355db38",
   "language": "en"
 }
@@ -178,6 +181,7 @@ HTTP `422`
         "business_id": "65",
         "admin_id": 48,
         "avatar_id": "200eba85-74c0-4210-8670-81ceab4efd0d",
+        "voice_id": "test",
         "context_id": "2cceb171-fb8a-4db3-830f-b6986355db38",
         "language": "en"
       }
@@ -199,11 +203,12 @@ HTTP `422` or `502`
     "upstream_status": 422,
     "upstream_body": {"message": "..."},
     "hint": {
-      "for_flutter": "Verify you are POSTing JSON with required fields and Content-Type: application/json. language is optional and defaults to en.",
+      "for_flutter": "Verify you are POSTing JSON with required fields (including voice_id) and Content-Type: application/json. language is optional and defaults to en.",
       "sample_body": {
         "business_id": "65",
         "admin_id": 53,
         "avatar_id": "...",
+        "voice_id": "...",
         "context_id": "...",
         "language": "en"
       }
