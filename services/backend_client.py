@@ -498,6 +498,17 @@ class BackendClient:
             f"api/dashboard/knowledge/documents/?business={business_id}&status=ready"
         )
 
+    def get_business_documents_metadata(self, business_id: str) -> dict:
+        """Fetch the documents list for signature/checking.
+
+        Uses the endpoint form requested by the integration:
+            GET /api/dashboard/knowledge/documents?business={businessId}
+
+        Note: This is intentionally lightweight and should not download files.
+        """
+        print(f"[BACKEND_CLIENT] Fetching document metadata for business_id: {business_id}")
+        return self._get(f"api/dashboard/knowledge/documents?business={business_id}")
+
     def get_business_details(self, business_id: str | int) -> dict:
         """Fetch a business by id.
 

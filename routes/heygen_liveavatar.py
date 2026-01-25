@@ -14,6 +14,7 @@ from services.heygen_context import (
     find_existing_liveavatar_context_id_for_business,
     generate_context_persona,
     make_liveavatar_context_name,
+    maybe_refresh_liveavatar_context_for_business,
 )
 from services.app_state import get_backend_client
 
@@ -152,6 +153,29 @@ async def create_session_token(body: CreateSessionTokenRequest):
             print(
                 f"[HEYGEN] request_id={request_id} ERROR: Invalid admin_id for business_id={body.business_id}"
             )
+
+        # Best-effort: refresh LiveAvatar context prompt when backend KB changes.
+        # This should NOT block session token creation if it fails.
+        try:
+            business_name = (
+                (business.get("name") or business.get("business_name"))
+                if isinstance(business, dict)
+                else None
+            )
+            if not business_name:
+                business_name = f"Business {body.business_id}"
+
+            refreshed = maybe_refresh_liveavatar_context_for_business(
+                business_id=int(body.business_id),
+                business_name=str(business_name),
+                context_id=str(body.context_id),
+                backend_client=backend_client,
+                request_id=request_id,
+            )
+            if refreshed:
+                print(f"[HEYGEN] request_id={request_id} LiveAvatar context refreshed (KB updated).")
+        except Exception as exc:
+            print(f"[HEYGEN] request_id={request_id} WARN: Context refresh skipped/failed: {exc}")
             raise HTTPException(
                 status_code=422,
                 detail={
@@ -331,6 +355,20 @@ async def create_context(body: CreateContextRequest):
             print(
                 f"[HEYGEN] request_id={request_id} Found existing context_id={existing_id} for business_id={business_id}"
             )
+
+            # Best-effort: refresh context if KB changed since last time.
+            try:
+                refreshed = maybe_refresh_liveavatar_context_for_business(
+                    business_id=int(business_id),
+                    business_name=str(business_name),
+                    context_id=str(existing_id),
+                    backend_client=backend_client,
+                    request_id=request_id,
+                )
+                if refreshed:
+                    print(f"[HEYGEN] request_id={request_id} LiveAvatar context refreshed (KB updated).")
+            except Exception as exc:
+                print(f"[HEYGEN] request_id={request_id} WARN: Context refresh skipped/failed: {exc}")
 
             print(f"[HEYGEN] request_id={request_id} Step 6/6: Persisting context mapping to backend...")
             try:

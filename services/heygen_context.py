@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import logging
 import os
 from pathlib import Path
@@ -15,6 +16,54 @@ except Exception:  # pragma: no cover
     OpenAI = None  # type: ignore
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_backend_iso_datetime(value: str | None) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    # Backend uses 'Z' suffix; Python's fromisoformat expects '+00:00'.
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text)
+    except Exception:
+        return None
+
+
+def compute_backend_documents_signature(documents_payload: dict) -> tuple[int, str | None]:
+    """Return (count, latest_created_at_iso_or_none) for backend documents payload."""
+
+    if not isinstance(documents_payload, dict):
+        return 0, None
+
+    raw_count = documents_payload.get("count")
+    results = documents_payload.get("results")
+
+    count: int
+    if isinstance(raw_count, int):
+        count = raw_count
+    elif isinstance(raw_count, str) and raw_count.isdigit():
+        count = int(raw_count)
+    else:
+        count = len(results) if isinstance(results, list) else 0
+
+    latest_dt: datetime | None = None
+    if isinstance(results, list):
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            created_at = item.get("created_at")
+            dt = _parse_backend_iso_datetime(str(created_at) if created_at is not None else None)
+            if dt is None:
+                continue
+            if latest_dt is None or dt > latest_dt:
+                latest_dt = dt
+
+    latest_iso = latest_dt.isoformat() if latest_dt is not None else None
+    return count, latest_iso
 
 def _default_liveavatar_contexts_url() -> str:
     base = (os.getenv("LIVEAVATAR_BASE_URL") or "https://api.liveavatar.com").rstrip("/")
@@ -345,6 +394,75 @@ def create_liveavatar_context(
         return None
 
 
+def patch_liveavatar_context(
+    context_ref: str,
+    *,
+    name: str,
+    prompt: str,
+    opening_text: str | None = "Hello!",
+    api_key: Optional[str] = None,
+    timeout_seconds: int = 30,
+    liveavatar_url: str = LIVEAVATAR_CONTEXTS_URL,
+    request_id: str | None = None,
+) -> bool:
+    """PATCH an existing LiveAvatar context.
+
+    Docs example:
+        PATCH https://api.liveavatar.com/v1/contexts/{context}
+        Body: {name, prompt, opening_text}
+
+    Note: Some docs show {name} in the URL; in practice {id} often works too.
+    We treat `context_ref` as "whatever the API accepts" and surface failures via return False.
+    """
+
+    resolved_api_key = api_key or os.getenv("LIVEAVATAR_API_KEY")
+    if not resolved_api_key:
+        raise ValueError("Missing API key. Provide api_key=... or set LIVEAVATAR_API_KEY.")
+
+    base = liveavatar_url.rstrip("/")
+    url = f"{base}/{context_ref}"
+
+    payload: dict = {
+        "name": name,
+        "prompt": prompt,
+        "opening_text": opening_text,
+    }
+
+    try:
+        if request_id:
+            logger.info(
+                "[LIVEAVATAR] request_id=%s Patching context ref=%s name=%s url=%s",
+                request_id,
+                context_ref,
+                name,
+                url,
+            )
+
+        res = requests.patch(
+            url,
+            headers=_liveavatar_headers(resolved_api_key),
+            json=payload,
+            timeout=timeout_seconds,
+        )
+
+        if res.status_code != 200:
+            logger.error(
+                "[LIVEAVATAR] Patch context failed status=%s body=%s",
+                res.status_code,
+                res.text,
+            )
+            return False
+
+        return True
+
+    except requests.RequestException as e:
+        logger.exception("[LIVEAVATAR] Patch request exception: %s", e)
+        return False
+    except Exception as e:
+        logger.exception("[LIVEAVATAR] Patch unexpected exception: %s", e)
+        return False
+
+
 def find_existing_liveavatar_context_id_for_business(
     *,
     business_id: int,
@@ -524,6 +642,110 @@ def build_backend_kb_content(
         parts.append("\n\n---\n\n".join(filter(None, document_contents)))
 
     return "\n".join(parts).strip()
+
+
+def maybe_refresh_liveavatar_context_for_business(
+    *,
+    business_id: int,
+    business_name: str,
+    context_id: str,
+    backend_client,
+    request_id: str | None = None,
+    opening_text: str | None = "Hello!",
+) -> bool:
+    """On-demand refresh: if backend KB documents changed, regenerate prompt and PATCH LiveAvatar.
+
+    Change detector:
+    - backend documents endpoint: count + latest created_at
+    - cached per business in-memory
+
+    Returns True if a PATCH was performed successfully, else False.
+    """
+
+    if not context_id:
+        return False
+
+    # 1) Fetch lightweight signature
+    documents_payload = backend_client.get_business_documents_metadata(str(business_id))
+    count, latest_created_at = compute_backend_documents_signature(documents_payload or {})
+
+    from services.app_state import (
+        KbDocumentsSignature,
+        get_liveavatar_kb_sync_state,
+        set_liveavatar_kb_sync_state,
+    )
+
+    signature = KbDocumentsSignature(count=count, latest_created_at=latest_created_at)
+    previous = get_liveavatar_kb_sync_state(int(business_id))
+    if (
+        previous is not None
+        and previous.signature == signature
+        and str(previous.context_id) == str(context_id)
+    ):
+        return False
+
+    if request_id:
+        logger.info(
+            "[KB_SYNC] request_id=%s KB changed for business_id=%s (prev=%s new=%s). Regenerating context...",
+            request_id,
+            business_id,
+            previous.signature if previous else None,
+            signature,
+        )
+
+    # 2) Rebuild full KB content only when changed
+    kb_content = build_backend_kb_content(str(business_id), language="both")
+
+    # 3) Generate persona prompt (fallback to a deterministic prompt if OpenAI fails)
+    try:
+        persona_prompt = generate_context_persona(
+            business_name,
+            kb_content,
+            model=os.getenv("OPENAI_MODEL") or "gpt-4o",
+            temperature=0.3,
+        )
+    except Exception as exc:
+        logger.warning(
+            "[KB_SYNC] request_id=%s Persona generation failed; using fallback prompt. Error=%s",
+            request_id,
+            exc,
+        )
+        persona_prompt = (
+            f"You are the virtual assistant for '{business_name}'.\n"
+            "Answer ONLY using the following knowledge base content.\n"
+            "If information is missing, ask for contact details for follow-up.\n\n"
+            f"KNOWLEDGE BASE CONTENT:\n{kb_content}" 
+        ).strip()
+
+    context_name = make_liveavatar_context_name(business_id=int(business_id), business_name=business_name)
+
+    # 4) PATCH context in LiveAvatar
+    ok = patch_liveavatar_context(
+        str(context_id),
+        name=context_name,
+        prompt=persona_prompt,
+        opening_text=opening_text,
+        request_id=request_id,
+    )
+
+    # If patching by id doesn't work in this deployment, fall back to name.
+    if not ok:
+        ok = patch_liveavatar_context(
+            context_name,
+            name=context_name,
+            prompt=persona_prompt,
+            opening_text=opening_text,
+            request_id=request_id,
+        )
+
+    if ok:
+        set_liveavatar_kb_sync_state(
+            business_id=int(business_id),
+            signature=signature,
+            context_id=str(context_id),
+        )
+
+    return ok
 
 
 def setup_liveavatar_context(
