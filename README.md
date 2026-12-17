@@ -1,83 +1,93 @@
-# Avatar AI Core API
+# Avatar AI Core
 
-This repository contains the source code for the "Avatar" AI Core service. This is a FastAPI application that serves as the central "brain" for generating intelligent, interactive avatar responses.
+The AI service behind **AI Avatar**, a multi-tenant SaaS platform where businesses deploy interactive talking avatars on kiosks and apps. It answers customer questions from each business's own knowledge base, in **English and Arabic**, and provisions real-time streaming avatars through **HeyGen LiveAvatar**.
 
-## Overview
+Works together with [Avatar-Backend](https://github.com/Bassanthossamxx/Avatar-Backend) (Django REST + PostgreSQL/pgvector), which stores businesses, documents and embeddings.
 
-The primary function of this service is to provide a Retrieval-Augmented Generation (RAG) pipeline. It connects to a backend database to retrieve client-specific knowledge and uses OpenAI's Large Language Models (LLMs) to generate context-aware, human-like answers to user questions.
+## Features
 
-## Core Features
+- **RAG chat per business:** `POST /chat/message` retrieves the most relevant chunks for a business and generates a grounded answer with OpenAI.
+- **Lazy knowledge ingestion:** on a business's first question, its FAQ answers and uploaded documents are fetched from the backend, chunked, embedded and stored as vectors.
+- **Bilingual:** `en` / `ar` questions, prompts and fallback messages.
+- **LiveAvatar sessions:** `POST /heygen/session` creates a streaming session token for a chosen avatar, voice and context.
+- **LiveAvatar context provisioning:** `POST /heygen/context` resolves the business from an admin email, builds its knowledge content, generates an avatar persona with GPT-4o, and reuses an existing context or creates a new one.
+- **Reliable backend client:** JWT auth with automatic token refresh, clear error mapping (backend 5xx → 502) and a request ID on every error.
+- **Non-blocking:** embedding, vector and LLM calls run in a thread pool so the async API stays responsive.
 
--   **Knowledge Ingestion:** An API endpoint (`/ingest`) to process PDF documents, create vector embeddings, and store them in the backend's vector database.
--   **Intelligent Querying:** An API endpoint (`/query`) that takes a user's question, retrieves the most relevant information from the knowledge base, and uses an LLM to generate a precise, final answer.
--   **Abstracted Architecture:** The service is designed with a clean separation between the API logic and the underlying data/AI services, allowing for easy swapping of components (e.g., switching from a mock database to a live one).
+## Tech stack
 
-## Flutter Integration
+Python 3.11 · FastAPI · LangChain · OpenAI (GPT-4o, embeddings) · HeyGen LiveAvatar API · Docker · Gunicorn/Uvicorn
 
-See [docs/flutter_integration.md](docs/flutter_integration.md) for login + required IDs + request/response examples.
+## Architecture
 
-## LiveAvatar
-
-This service exposes:
-- `POST /heygen/session`: Create a LiveAvatar session token (requires `avatar_id` + `voice_id` + `context_id`).
-- `POST /heygen/context`: Create a LiveAvatar context for a business (resolve business by admin email, build KB from backend, generate persona with OpenAI, list contexts to reuse if already created, otherwise create a new one).
-
-Required env vars:
-- `LIVEAVATAR_API_KEY`: used as `x-api-key` for HeyGen/LiveAvatar.
-
-Optional env vars:
-- `LIVEAVATAR_BASE_URL`: defaults to `https://api.liveavatar.com`.
-
-Example create-context request:
-
-```bash
-curl -X POST http://127.0.0.1:8000/heygen/context \
-    -H "Content-Type: application/json" \
-    -d "{\"admin_email\":\"admin@style.com\"}"
+```
+Client (kiosk / Flutter app)
+        │
+        ▼
+Avatar AI Core (FastAPI)
+  ├── /chat/message ──► VectorStore ──► Avatar-Backend (/insert, /query · pgvector)
+  │                 └─► LLM service ──► OpenAI
+  └── /heygen/*     ──► LiveAvatar API (sessions, contexts)
 ```
 
-Full flow + response contract:
-- [docs/liveavatar_context_flow.md](docs/liveavatar_context_flow.md)
+## Project structure
 
-## Getting Started
+```
+main.py                  # FastAPI app, chat endpoint, ingestion, error handlers
+config.py                # Environment config
+routes/                  # LiveAvatar endpoints
+services/                # Backend client, LLM service, LiveAvatar client and context logic
+vector_stores/           # Embeddings + backend vector store client
+scripts/                 # Token, backend fetch and chat concurrency test scripts
+docs/                    # Flutter integration and LiveAvatar context flow
+```
 
-### Prerequisites
-
--   Python 3.11+
--   An OpenAI API key
--   Access credentials for the backend vector store API
-
-### Installation & Setup
-
-1.  **Clone the repository:**
-    ```bash
-    git clone https://github.com/ShadaElewa/avatar-ai-core.git
-    cd avatar-ai-core
-    ```
-
-2.  **Create and activate a virtual environment:**
-    ```bash
-    python -m venv venv
-    source venv/bin/activate  # On Windows: .\venv\Scripts\activate
-    ```
-
-3.  **Install dependencies:**
-    ```bash
-    pip install -r requirements.txt
-    ```
-
-4.  **Configure environment variables:**
-    -   Create a file named `.env` in the root of the project.
-    -   Add the following variables with your credentials:
-        ```env
-        OPENAI_API_KEY="sk-..."
-        BACKEND_API_URL="http://..."
-        BACKEND_API_TOKEN="ey..."
-        ```
-
-### Running the Service
-
-To run the API server for local development, use the following command:
+## Getting started
 
 ```bash
+git clone https://github.com/Bassanthossamxx/Avatar-AI.git
+cd Avatar-AI
+cp .env.example .env     # then fill in your values
+```
+
+| Variable | Description |
+|---|---|
+| `OPENAI_API_KEY` | OpenAI API key |
+| `BACKEND_API_URL` | Avatar-Backend base URL |
+| `BACKEND_SUPERUSER_USERNAME` / `BACKEND_SUPERUSER_PASSWORD` | Backend service account |
+| `LIVEAVATAR_API_KEY` | HeyGen LiveAvatar API key |
+| `LIVEAVATAR_BASE_URL` | Optional, defaults to `https://api.liveavatar.com` |
+| `LOG_LEVEL` | Optional, `INFO` by default |
+
+**Run with Docker**
+
+```bash
+docker compose up --build
+```
+
+**Or locally**
+
+```bash
+python -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
 uvicorn main:app --reload
+```
+
+API docs: http://localhost:8000/docs
+
+## Example
+
+```bash
+curl -X POST http://localhost:8000/chat/message \
+  -H "Content-Type: application/json" \
+  -d '{"business_id": "26", "question": "Do you have vegan options?", "language": "en"}'
+```
+
+```json
+{ "status": "success", "answer": "Yes, we offer several vegan dishes, including ..." }
+```
+
+## Docs
+
+- [Flutter integration](docs/flutter_integration.md)
+- [LiveAvatar context flow](docs/liveavatar_context_flow.md)
